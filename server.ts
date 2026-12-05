@@ -1,58 +1,62 @@
 import 'dotenv/config';
 import express, { type NextFunction, type Request, type Response } from 'express';
-import multer from 'multer';
 import path from 'node:path';
-import fs from 'node:fs';
+import JSZip from 'jszip';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
-import { PdfExtractionError } from './src/rag/pdfExtractor.ts';
+import { isGeminiAvailable } from './server/codegenesis/llmClient.ts';
 import {
-  ALLOWED_GENERATION_MODELS,
-  EMBEDDING_MODEL,
-  GeminiApiError,
-  hasGeminiApiKey,
-} from './server/geminiService.ts';
-import { executeRagQuery, runEvaluationSuite } from './server/ragPipeline.ts';
-import { vectorStore } from './server/vectorStore.ts';
+  chatWithEngineer,
+  runAutonomousPipeline,
+  runCodeReviewForProject,
+  runDebuggerForProject,
+} from './server/codegenesis/orchestrator.ts';
+import { executeProjectInSandbox, executeTestSuiteInSandbox } from './server/codegenesis/sandbox.ts';
+import { codeGenesisStore } from './server/codegenesis/store.ts';
 
 const PORT = 3000;
-const MAX_UPLOAD_BYTES = 15 * 1024 * 1024; // 15 MB
 
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: MAX_UPLOAD_BYTES,
-  },
-  fileFilter: (_req, file, cb) => {
-    const isPdfMime = file.mimetype === 'application/pdf' || file.mimetype === 'application/x-pdf';
-    const isPdfExt = file.originalname.toLowerCase().endsWith('.pdf');
-    if (isPdfMime || isPdfExt) {
-      cb(null, true);
-    } else {
-      cb(new Error('Only .pdf documents are accepted.'));
-    }
-  },
+const createProjectSchema = z.object({
+  name: z.string().trim().min(2).max(120),
+  prompt: z.string().trim().min(8).max(8000),
+  stack: z.string().trim().min(2).max(120).default('Python + FastAPI + PostgreSQL + React + Docker'),
+  description: z.string().trim().max(1000).optional(),
+  ownerId: z.string().trim().max(128).optional(),
 });
 
-const querySchema = z.object({
-  question: z.string().trim().min(2, 'Question must be at least 2 characters.').max(1500),
-  scopedDocumentIds: z.array(z.string()).optional(),
-  topK: z.number().int().min(1).max(10).optional(),
-  minSimilarity: z.number().min(0.1).max(0.8).optional(),
-  model: z.enum(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']).optional(),
+const upsertFileSchema = z.object({
+  path: z.string().trim().min(1).max(240),
+  content: z.string().max(200000),
 });
 
-const evalSchema = z.object({
-  model: z.enum(['gemini-4-hydrogen', 'gemini-3.1-flash-lite']).optional(),
+const runSchema = z.object({
+  entryFile: z.string().trim().min(1).max(240),
+});
+
+const debugSchema = z.object({
+  targetFile: z.string().trim().min(1).max(240),
+  errorContext: z.string().trim().min(1).max(8000),
+});
+
+const chatSchema = z.object({
+  message: z.string().trim().min(1).max(4000),
+});
+
+const settingsSchema = z.object({
+  llmProvider: z.enum(['gemini', 'ollama', 'openai-compatible']).optional(),
+  endpointUrl: z.string().trim().max(512).optional(),
+  modelName: z.string().trim().min(1).max(120).optional(),
+  sandboxTimeoutMs: z.number().int().min(1000).max(30000).optional(),
+  sandboxMemoryMb: z.number().int().min(64).max(2048).optional(),
+  autoDebugOnError: z.boolean().optional(),
 });
 
 async function startServer(): Promise<void> {
-  await vectorStore.init();
+  await codeGenesisStore.init();
 
   const app = express();
   app.use(express.json({ limit: '2mb' }));
 
-  // Structured server request logging
   app.use((req: Request, res: Response, next: NextFunction) => {
     if (!req.path.startsWith('/api')) {
       next();
@@ -60,156 +64,263 @@ async function startServer(): Promise<void> {
     }
     const startedAt = Date.now();
     res.on('finish', () => {
-      const elapsed = Date.now() - startedAt;
-      console.log(`[API] ${req.method} ${req.path} -> ${res.statusCode} (${elapsed}ms)`);
+      console.log(`[CODEGENESIS API] ${req.method} ${req.path} -> ${res.statusCode} (${Date.now() - startedAt}ms)`);
     });
     next();
   });
 
   app.get('/api/health', (_req: Request, res: Response) => {
-    const documents = vectorStore.getDocuments();
-    const chunks = vectorStore.getChunks();
+    const projects = codeGenesisStore.listProjects();
     res.json({
       status: 'ok',
-      documentsCount: documents.length,
-      chunksCount: chunks.length,
-      hasApiKeyConfigured: hasGeminiApiKey(),
-      embeddingModel: EMBEDDING_MODEL,
-      availableModels: ALLOWED_GENERATION_MODELS,
+      projectsCount: projects.length,
+      hasGeminiKey: isGeminiAvailable(),
+      settings: codeGenesisStore.getSettings(),
     });
   });
 
-  app.get('/api/documents', (_req: Request, res: Response) => {
-    res.json({ documents: vectorStore.getDocuments() });
+  app.get('/api/settings', (_req: Request, res: Response) => {
+    res.json({ settings: codeGenesisStore.getSettings(), hasGeminiKey: isGeminiAvailable() });
   });
 
-  app.get('/api/documents/:id/chunks', (req: Request, res: Response) => {
-    const docId = String(req.params.id);
-    const doc = vectorStore.getDocumentById(docId);
-    if (!doc) {
-      res.status(404).json({ error: 'Document not found.' });
+  app.put('/api/settings', async (req: Request, res: Response) => {
+    const parsed = settingsSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid settings payload.' });
       return;
     }
-    const chunks = vectorStore.getDocumentChunks(docId).map((c) => ({
-      id: c.id,
-      pageNumber: c.pageNumber,
-      chunkIndex: c.chunkIndex,
-      text: c.text,
-      charCount: c.charCount,
-      tokenEstimate: c.tokenEstimate,
-      hasEmbedding: c.embedding.length > 0,
-      embeddingDimensions: c.embedding.length,
-    }));
-    res.json({ document: doc, chunks });
+    const settings = await codeGenesisStore.updateSettings(parsed.data);
+    res.json({ settings });
   });
 
-  app.get('/api/documents/:id/download', (req: Request, res: Response) => {
-    const docId = String(req.params.id);
-    const doc = vectorStore.getDocumentById(docId);
-    const filePath = vectorStore.getPdfFilePath(docId);
-    if (!doc || !filePath) {
-      res.status(404).json({ error: 'PDF file not found.' });
+  app.get('/api/projects', (_req: Request, res: Response) => {
+    res.json({ projects: codeGenesisStore.listProjects() });
+  });
+
+  app.post('/api/projects', async (req: Request, res: Response) => {
+    const parsed = createProjectSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid project payload.' });
       return;
     }
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `inline; filename="${doc.filename}"`);
-    fs.createReadStream(filePath).pipe(res);
+    const project = await codeGenesisStore.createProject(parsed.data);
+    res.status(201).json({ project });
   });
 
-  app.post('/api/documents/upload', (req: Request, res: Response) => {
-    upload.single('file')(req, res, async (uploadErr: unknown) => {
-      if (uploadErr) {
-        const msg = uploadErr instanceof Error ? uploadErr.message : 'File upload failed.';
-        res.status(400).json({ error: msg });
-        return;
-      }
-      if (!req.file) {
-        res.status(400).json({ error: 'No PDF file was provided in the "file" field.' });
-        return;
-      }
-
-      try {
-        const document = await vectorStore.ingestPdfBuffer({
-          filename: req.file.originalname,
-          buffer: req.file.buffer,
-        });
-        res.status(201).json({ document });
-      } catch (err) {
-        if (err instanceof PdfExtractionError) {
-          res.status(422).json({ error: err.message, code: err.code });
-          return;
-        }
-        if (err instanceof GeminiApiError) {
-          res.status(err.statusCode).json({ error: err.message, code: err.code });
-          return;
-        }
-        const msg = err instanceof Error ? err.message : 'Unexpected indexing error.';
-        res.status(500).json({ error: msg });
-      }
-    });
+  app.get('/api/projects/:id', (req: Request, res: Response) => {
+    const project = codeGenesisStore.getProject(String(req.params.id));
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    res.json({ project });
   });
 
-  app.delete('/api/documents/:id', async (req: Request, res: Response) => {
-    const deleted = await vectorStore.deleteDocument(String(req.params.id));
+  app.delete('/api/projects/:id', async (req: Request, res: Response) => {
+    const deleted = await codeGenesisStore.deleteProject(String(req.params.id));
     if (!deleted) {
-      res.status(404).json({ error: 'Document not found.' });
+      res.status(404).json({ error: 'Project not found.' });
       return;
     }
     res.json({ deleted: true });
   });
 
-  app.get('/api/chat', (_req: Request, res: Response) => {
-    res.json({ messages: vectorStore.getMessages() });
-  });
-
-  app.delete('/api/chat', async (_req: Request, res: Response) => {
-    await vectorStore.clearMessages();
-    res.json({ cleared: true });
-  });
-
-  app.post('/api/chat/query', async (req: Request, res: Response) => {
-    const parsed = querySchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({
-        error: parsed.error.issues[0]?.message ?? 'Invalid query payload.',
-      });
+  app.get('/api/projects/:id/events', (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    if (!codeGenesisStore.getProject(projectId)) {
+      res.status(404).json({ error: 'Project not found.' });
       return;
     }
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache');
+    res.setHeader('Connection', 'keep-alive');
+    res.flushHeaders();
 
+    const unsubscribe = codeGenesisStore.subscribe(projectId, (event) => {
+      res.write(`data: ${JSON.stringify(event)}\n\n`);
+    });
+
+    const keepAlive = setInterval(() => {
+      res.write(': ping\n\n');
+    }, 15000);
+
+    req.on('close', () => {
+      clearInterval(keepAlive);
+      unsubscribe();
+    });
+  });
+
+  app.post('/api/projects/:id/generate', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    if (!codeGenesisStore.getProject(projectId)) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
     try {
-      const result = await executeRagQuery(parsed.data);
+      const project = await runAutonomousPipeline(projectId);
+      res.json({ project });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Pipeline execution failed.' });
+    }
+  });
+
+  app.put('/api/projects/:id/files', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const parsed = upsertFileSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid file payload.' });
+      return;
+    }
+    try {
+      const file = await codeGenesisStore.upsertFile(projectId, parsed.data.path, parsed.data.content);
+      res.json({ file, project: codeGenesisStore.getProject(projectId) });
+    } catch (err) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to save file.' });
+    }
+  });
+
+  app.post('/api/projects/:id/run', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const project = codeGenesisStore.getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const parsed = runSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid entryFile.' });
+      return;
+    }
+    const settings = codeGenesisStore.getSettings();
+    const result = await executeProjectInSandbox({
+      files: project.files,
+      entryFile: parsed.data.entryFile,
+      timeoutMs: settings.sandboxTimeoutMs,
+      memoryLimitMb: settings.sandboxMemoryMb,
+    });
+    const log = await codeGenesisStore.appendExecutionLog(projectId, {
+      entryFile: result.entryFile,
+      language: result.language,
+      command: result.command,
+      exitCode: result.exitCode,
+      stdout: result.stdout,
+      stderr: result.stderr,
+      durationMs: result.durationMs,
+      memoryLimitMb: settings.sandboxMemoryMb,
+      timeoutMs: settings.sandboxTimeoutMs,
+    });
+    res.json({ execution: log, project: codeGenesisStore.getProject(projectId) });
+  });
+
+  app.post('/api/projects/:id/debug', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const parsed = debugSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid debug request.' });
+      return;
+    }
+    try {
+      const record = await runDebuggerForProject(
+        projectId,
+        parsed.data.targetFile,
+        parsed.data.errorContext
+      );
+      res.json({ debug: record, project: codeGenesisStore.getProject(projectId) });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Debugging failed.' });
+    }
+  });
+
+  app.post('/api/projects/:id/test', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const project = codeGenesisStore.getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const settings = codeGenesisStore.getSettings();
+    const testRun = await executeTestSuiteInSandbox({
+      files: project.files,
+      timeoutMs: settings.sandboxTimeoutMs,
+    });
+    const record = await codeGenesisStore.appendTestResult(projectId, {
+      suiteName: testRun.suiteName,
+      framework: testRun.framework,
+      passedCount: testRun.passedCount,
+      failedCount: testRun.failedCount,
+      totalCount: testRun.totalCount,
+      durationMs: testRun.durationMs,
+      output: testRun.output,
+      cases: testRun.cases,
+    });
+    res.json({ testResult: record, project: codeGenesisStore.getProject(projectId) });
+  });
+
+  app.post('/api/projects/:id/review', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    try {
+      const review = await runCodeReviewForProject(projectId);
+      res.json({ review, project: codeGenesisStore.getProject(projectId) });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Project not found.' });
+    }
+  });
+
+  app.post('/api/projects/:id/versions', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    try {
+      const label = typeof req.body?.label === 'string' && req.body.label.trim() ? req.body.label.trim() : `Snapshot ${new Date().toLocaleTimeString()}`;
+      const summary = typeof req.body?.summary === 'string' ? req.body.summary : 'Manual workspace checkpoint.';
+      const version = await codeGenesisStore.createVersionSnapshot(projectId, label, summary);
+      res.status(201).json({ version, project: codeGenesisStore.getProject(projectId) });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Project not found.' });
+    }
+  });
+
+  app.post('/api/projects/:id/versions/:versionId/restore', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const versionId = String(req.params.versionId);
+    try {
+      const project = await codeGenesisStore.restoreVersion(projectId, versionId);
+      res.json({ project });
+    } catch (err) {
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Version not found.' });
+    }
+  });
+
+  app.post('/api/projects/:id/chat', async (req: Request, res: Response) => {
+    const projectId = String(req.params.id);
+    const parsed = chatSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: parsed.error.issues[0]?.message ?? 'Invalid message.' });
+      return;
+    }
+    try {
+      const result = await chatWithEngineer(projectId, parsed.data.message);
       res.json(result);
     } catch (err) {
-      if (err instanceof GeminiApiError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      const msg = err instanceof Error ? err.message : 'Query processing failed.';
-      res.status(500).json({ error: msg });
+      res.status(404).json({ error: err instanceof Error ? err.message : 'Project not found.' });
     }
   });
 
-  app.post('/api/evaluate', async (req: Request, res: Response) => {
-    const parsed = evalSchema.safeParse(req.body ?? {});
-    if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid evaluation parameters.' });
+  app.get('/api/projects/:id/download', async (req: Request, res: Response) => {
+    const project = codeGenesisStore.getProject(String(req.params.id));
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
       return;
     }
-
-    try {
-      const report = await runEvaluationSuite(parsed.data.model ?? 'gemini-4-hydrogen');
-      res.json({ report });
-    } catch (err) {
-      if (err instanceof GeminiApiError) {
-        res.status(err.statusCode).json({ error: err.message, code: err.code });
-        return;
-      }
-      const msg = err instanceof Error ? err.message : 'Evaluation suite failed.';
-      res.status(500).json({ error: msg });
+    const zip = new JSZip();
+    for (const file of project.files) {
+      zip.file(file.path, file.content);
     }
+    const buffer = await zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    const safeName = project.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'codegenesis-project';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${safeName}.zip"`);
+    res.send(buffer);
   });
 
-  // Frontend serving (Vite dev middleware in dev, dist/ static in prod)
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -225,11 +336,11 @@ async function startServer(): Promise<void> {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[DocuCite RAG] Server listening on http://0.0.0.0:${PORT}`);
+    console.log(`[CODEGENESIS] Server listening on http://0.0.0.0:${PORT}`);
   });
 }
 
 startServer().catch((err) => {
-  console.error('[DocuCite RAG] Fatal startup error:', err);
+  console.error('[CODEGENESIS] Fatal startup error:', err);
   process.exit(1);
 });

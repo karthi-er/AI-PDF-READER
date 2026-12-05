@@ -1,0 +1,234 @@
+{
+  "entities": {
+    "UserPublic": {
+      "title": "UserPublic",
+      "description": "Public non-PII user profile metadata for CODEGENESIS.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "role": { "type": "string", "enum": ["engineer"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "role", "createdAt", "updatedAt"]
+    },
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Isolated PII user profile information.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt", "updatedAt"]
+    },
+    "UserSettings": {
+      "title": "UserSettings",
+      "description": "User LLM inference and sandbox runtime preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "llmProvider": { "type": "string", "enum": ["gemini", "ollama", "openai-compatible"] },
+        "endpointUrl": { "type": "string", "maxLength": 512 },
+        "modelName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "sandboxTimeoutMs": { "type": "number" },
+        "sandboxMemoryMb": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "llmProvider", "modelName", "sandboxTimeoutMs", "sandboxMemoryMb", "updatedAt"]
+    },
+    "Project": {
+      "title": "Project",
+      "description": "Autonomous AI software engineering project record.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "prompt": { "type": "string", "minLength": 1, "maxLength": 8000 },
+        "stack": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "synthesizing", "ready", "failed", "archived"] },
+        "activeAgent": { "type": "string", "maxLength": 64 },
+        "healthScore": { "type": "number" },
+        "fileCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "name", "prompt", "stack", "status", "createdAt", "updatedAt"]
+    },
+    "ProjectFile": {
+      "title": "ProjectFile",
+      "description": "Generated or edited source file inside a project.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "language": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "content": { "type": "string", "maxLength": 200000 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "path", "language", "content", "updatedAt"]
+    },
+    "RequirementSpec": {
+      "title": "RequirementSpec",
+      "description": "Structured requirements extracted by Requirement Analyst agent.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "functionalCount": { "type": "number" },
+        "nonFunctionalCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "summary", "createdAt"]
+    },
+    "AgentTask": {
+      "title": "AgentTask",
+      "description": "Execution state of an individual AI agent within a project pipeline.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "stepOrder": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending", "running", "completed", "failed"] },
+        "summary": { "type": "string", "maxLength": 2000 },
+        "durationMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "agentName", "stepOrder", "status", "updatedAt"]
+    },
+    "AgentExecutionLog": {
+      "title": "AgentExecutionLog",
+      "description": "Chronological activity log emitted by specialized agents.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "agentName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "level": { "type": "string", "enum": ["info", "warn", "error", "success"] },
+        "message": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "agentName", "level", "message", "createdAt"]
+    },
+    "CodeExecutionLog": {
+      "title": "CodeExecutionLog",
+      "description": "Sandboxed code execution stdout, stderr, exit status, and timing.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "entryFile": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "language": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "exitCode": { "type": "number" },
+        "stdout": { "type": "string", "maxLength": 50000 },
+        "stderr": { "type": "string", "maxLength": 50000 },
+        "durationMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "entryFile", "language", "exitCode", "createdAt"]
+    },
+    "DebuggingHistory": {
+      "title": "DebuggingHistory",
+      "description": "Autonomous AI debugging diagnosis and patch log.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "targetFile": { "type": "string", "minLength": 1, "maxLength": 260 },
+        "errorSummary": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "rootCause": { "type": "string", "maxLength": 4000 },
+        "patchSummary": { "type": "string", "maxLength": 4000 },
+        "resolved": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "targetFile", "errorSummary", "resolved", "createdAt"]
+    },
+    "TestResult": {
+      "title": "TestResult",
+      "description": "Automated test suite execution metrics and output.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "suiteName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "passedCount": { "type": "number" },
+        "failedCount": { "type": "number" },
+        "totalCount": { "type": "number" },
+        "output": { "type": "string", "maxLength": 50000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "suiteName", "passedCount", "failedCount", "totalCount", "createdAt"]
+    },
+    "ProjectVersion": {
+      "title": "ProjectVersion",
+      "description": "Versioned snapshot metadata for rollback and history.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "projectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "summary": { "type": "string", "maxLength": 1000 },
+        "fileCount": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "projectId", "label", "fileCount", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPublic" },
+      "description": "Public non-PII engineer profile document."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Owner-only PII document containing user email."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserSettings" },
+      "description": "Owner-only LLM provider and sandbox settings."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "#/entities/Project" },
+      "description": "Autonomous AI software engineering project owned by user."
+    },
+    "/projects/{projectId}/files/{fileId}": {
+      "schema": { "$ref": "#/entities/ProjectFile" },
+      "description": "Project source code files."
+    },
+    "/projects/{projectId}/requirements/{reqId}": {
+      "schema": { "$ref": "#/entities/RequirementSpec" },
+      "description": "Structured requirement specification documents."
+    },
+    "/projects/{projectId}/agent_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AgentTask" },
+      "description": "Per-agent workflow tasks."
+    },
+    "/projects/{projectId}/agent_execution_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AgentExecutionLog" },
+      "description": "Agent execution logs."
+    },
+    "/projects/{projectId}/code_execution_logs/{execId}": {
+      "schema": { "$ref": "#/entities/CodeExecutionLog" },
+      "description": "Sandboxed code execution results."
+    },
+    "/projects/{projectId}/debugging_history/{debugId}": {
+      "schema": { "$ref": "#/entities/DebuggingHistory" },
+      "description": "AI debugging diagnosis and repair history."
+    },
+    "/projects/{projectId}/test_results/{testId}": {
+      "schema": { "$ref": "#/entities/TestResult" },
+      "description": "Automated test execution results."
+    },
+    "/projects/{projectId}/versions/{versionId}": {
+      "schema": { "$ref": "#/entities/ProjectVersion" },
+      "description": "Project version history snapshots."
+    }
+  }
+}
