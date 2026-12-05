@@ -1,0 +1,6 @@
+{
+  "name": "DocuCite RAG",
+  "description": "AI-Powered PDF Question Answering System Using Retrieval-Augmented Generation (RAG) with semantic vector search, page-level source citations, multi-document scope, and RAG evaluation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
